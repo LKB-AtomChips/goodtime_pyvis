@@ -282,7 +282,8 @@ class GoodTimeWindow(QtW.QMainWindow):
 
     def getlabels(self, commondef_fname):
         # listed_names = np.genfromtxt(commondef_fname, dtype='str', comments='//', delimiter = ' = ', skip_header=15, max_rows=self.Nchannels + 5, usecols=(0,))
-        listed_names = np.genfromtxt(commondef_fname, dtype='str', comments='//', delimiter = '\n', skip_header=15, max_rows=self.Nchannels + 10, usecols=(0,))
+        listed_names = np.genfromtxt(commondef_fname, dtype='str', comments='//', delimiter = '\n',
+                                     skip_header=15, max_rows=self.Nchannels, usecols=(0,))
         return self._formatlist(listed_names)
     
     @QtCore.pyqtSlot(object)
