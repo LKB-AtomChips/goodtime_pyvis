@@ -27,7 +27,7 @@ class GoodTimeWindow(QtW.QMainWindow):
         self.config_filename = "config.json"
         self._loadSettings()
         # GoodTime exp parameters (SAROC):
-        self.Nchannels = 107
+        self.Nchannels = 120
 
         self.setWindowTitle('goodTime_sequence')
         self._main = QtW.QWidget()
@@ -56,7 +56,7 @@ class GoodTimeWindow(QtW.QMainWindow):
         self.goodTime_thread.start()
         
         # Canvas
-        figwidth, figheight = 12, 5.5
+        figwidth, figheight = 12, 5.3
         self.fig = plt.Figure(figsize=(figwidth,figheight) )#, facecolor=self.windowcolor)
         self.canvas = FigureCanvasQTAgg(self.fig)
         self.navi_toolbar = NavigationToolbar2QT(self.canvas, self)
@@ -273,8 +273,11 @@ class GoodTimeWindow(QtW.QMainWindow):
             label = self._formattext(label)
             split = label.split("=")
             if len(split) > 1:
-                chname, chnumber = split[0], int(split[1])
-                res[chnumber] = chname
+                try:
+                    chname, chnumber = split[0], int(split[1])
+                    res[chnumber] = chname
+                except Exception as e:
+                    logging.info(f"exception: {e}")
         return res
 
     def getlabels(self, commondef_fname):
@@ -522,7 +525,7 @@ if __name__ == '__main__':
     if app is None: # create QApplication if it doesnt exist 
         app = QtW.QApplication(sys.argv)
     goodtimefolder = "//MOUFFETARD/goodTime_exchange"
-    goodTimeSeq = GoodTimeWindow(goodtimefolder, commondef=goodtimefolder + '/SAROC_Commondefs_2025_03_26.sqi')
+    goodTimeSeq = GoodTimeWindow(goodtimefolder, commondef=goodtimefolder + '/SAROC_Commondefs_2026_04_16.sqi')
     goodTimeSeq.activateWindow()
     app.aboutToQuit.connect(app.deleteLater)
     qdarktheme.setup_theme()
