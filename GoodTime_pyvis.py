@@ -77,6 +77,12 @@ class GoodTimeWindow(QtW.QMainWindow):
         self.ax1.getViewBox().sigXRangeChanged.connect(self._updateLabelX) # keep channel labels pinned to the visible left edge
         self.ax1.enableAutoRange(axis='y', enable=True)
         self.ax2.enableAutoRange(axis='y', enable=True)
+        # Fix both left axes to the same reserved width so the two plots' x axes line up,
+        # even though ax2 shows no tick values and would otherwise claim less space.
+        axisWidth = QtGui.QFontMetrics(QtGui.QFont()).horizontalAdvance('-10.000') + 25
+        self.ax1.getAxis('left').setWidth(axisWidth)
+        self.ax2.getAxis('left').setWidth(axisWidth)
+        self._updateRowStretch() # sized from self.checkedDig, already loaded by _loadSettings() above
         self.reset_data
         # self.canvas.setMinimumSize(900, 500)
 
@@ -423,6 +429,12 @@ class GoodTimeWindow(QtW.QMainWindow):
             label = entry[-1] # last item in each dataplot entry is always the label
             label.setPos(x0, label.pos().y())
 
+    def _updateRowStretch(self):
+        """ Gives the digital plot vertical space proportional to how many digital channels are shown,
+        instead of a fixed 50/50 split that wastes space when only 1-2 channels are selected. """
+        self.canvas.ci.layout.setRowStretchFactor(0, 3) # analog: fixed baseline share
+        self.canvas.ci.layout.setRowStretchFactor(1, max(len(self.checkedDig), 1))
+
     def init_plot(self, num):
         i = num
         if self.isDigital(i):
@@ -488,7 +500,8 @@ class GoodTimeWindow(QtW.QMainWindow):
                         curve.setData(curve.xData, curve.yData + delta) # shift the line...
                         base.setData(base.xData, base.yData + delta)    # ...and its fill baseline...
                         label.setPos(label.pos().x(), label.pos().y() + delta) # ...and its label together
-            
+
+        self._updateRowStretch()
 
     def update_plot(self):
         """
@@ -514,11 +527,12 @@ class GoodTimeWindow(QtW.QMainWindow):
             for item in self.dataplot[i]: # curve (+ baseline/fill for digital channels)
                 target_ax.removeItem(item)
             self.checkboxChs[idx].setChecked(False)
-            self.checkboxChs[idx].setStyleSheet('background-color:rgba('+  self.colortable_pyqt[i]  + ', 32) \
+            self.checkboxChs[idx].setStyleSheet('background-color:rgba('+  self.colortable_pyqt[i]  + ', 32); \
                                               font-weight:normal; color:white;')
         self.dataplot = []
         self.checkedChs = []
         self.checkedDig = []
+        self._updateRowStretch()
         self.ax1.setXRange(self.x[0] - self.timeoffset, self.x[-1] - self.timeoffset)
 
     def reset_zoom(self):
