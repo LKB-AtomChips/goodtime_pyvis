@@ -9,7 +9,6 @@ import os
 import os.path as path
 import numpy as np
 import csv
-import colorsys
 from PyQt5 import QtCore, QtGui
 import PyQt5.QtWidgets as QtW
 import pyqtgraph as pg
@@ -18,6 +17,11 @@ import logging
 from datetime import datetime
 import qdarktheme
 
+class MilliVoltAxis(pg.AxisItem):
+    """ Y axis that never shows more precision than 1 mV, however far the view is zoomed in """
+    def tickStrings(self, values, scale, spacing):
+        return [f"{v*scale:.3f}" for v in values]
+
 class GoodTimeWindow(QtW.QMainWindow):
     
     def __init__(self, fileName, commondef = "_goodtime_commondef/241128_SAROC_Commondef.sqi", simulate=False):
@@ -25,7 +29,7 @@ class GoodTimeWindow(QtW.QMainWindow):
         
         self.fileName = fileName
         self.config_filename = "config.json"
-        self._loadSettings()
+        self._loadSettings(defaultsettings=True)
         # GoodTime exp parameters (SAROC):
         self.Nchannels = 120
 
@@ -59,6 +63,7 @@ class GoodTimeWindow(QtW.QMainWindow):
         self.canvas = pg.GraphicsLayoutWidget()
         self.canvas.setBackground('k')
         self.ax1 = self.canvas.addPlot(row=0, col=0)
+        self.ax1.setAxisItems({'left': MilliVoltAxis(orientation='left')}) # cap tick precision at 1 mV
         self.ax1.setLabel('left', 'Analog', units='V')
         self.ax1.setXRange(0, 1); self.ax1.setYRange(-1, 1)
         self.ax1.showGrid(x=True, y=True, alpha=0.3)
@@ -69,6 +74,7 @@ class GoodTimeWindow(QtW.QMainWindow):
         self.ax2.showGrid(x=True, y=True, alpha=0.3)
         self.ax2.getAxis('left').setStyle(showValues=False)
         self.ax2.setXLink(self.ax1) # shared x
+        self.ax1.getViewBox().sigXRangeChanged.connect(self._updateLabelX) # keep channel labels pinned to the visible left edge
         self.ax1.enableAutoRange(axis='y', enable=True)
         self.ax2.enableAutoRange(axis='y', enable=True)
         self.reset_data
@@ -118,6 +124,8 @@ class GoodTimeWindow(QtW.QMainWindow):
         self.linewidth = 3
         
         # Color table
+        isolumMap = pg.colormap.getFromColorcet('isolum') # perceptually uniform colormap
+
         def color(channel):
             """ Generates a color for each channel """
             name = self.chNames[channel]
@@ -130,7 +138,7 @@ class GoodTimeWindow(QtW.QMainWindow):
                         break
                 return float(sum % limit)/limit
 
-            r, g, b = colorsys.hsv_to_rgb(hash(name), 1.0, 1.0)
+            r, g, b, a = isolumMap.map(hash(name), mode='float')
             return (r, g, b)
 
         def convert_to_style(color):
@@ -276,9 +284,13 @@ class GoodTimeWindow(QtW.QMainWindow):
             json.dump(settings, f)
             logging.info("Config file saved !")
     
-    def _loadSettings(self):
+    def _loadSettings(self, defaultsettings=False):
         self.checkedChs = []
         self.checkedDig = []
+        if defaultsettings:
+            self.timeoffset = 0
+            self.xlims_are_set = False
+            return True
         try:
             with open(self.config_filename, 'r') as f:
                 imported_settings = json.load(f)
@@ -395,12 +407,31 @@ class GoodTimeWindow(QtW.QMainWindow):
         self.ax2.addItem(fill)
         return [curve, base, fill]
 
+    def _label(self, ax, channel, y0, anchor):
+        """ Channel-name text item, in the channel's color. Y is anchored to the given data value;
+        X is left to _updateLabelX, which keeps it pinned to the visible left edge of the plot. """
+        r, g, b = self.colortable[channel]
+        label = pg.TextItem(self.chNames[channel], color=(int(r*255), int(g*255), int(b*255)), anchor=anchor)
+        label.setPos(ax.getViewBox().viewRange()[0][0], y0)
+        ax.addItem(label, ignoreBounds=True) # excluded from autoRange, else the label (tracking the view) and
+        return label                         # autoRange (tracking the label) feed back into an endless zoom-out
+
+    def _updateLabelX(self):
+        """ Keeps every channel label pinned to the current left edge of the (shared) x view, on pan/zoom/setXRange """
+        x0 = self.ax1.getViewBox().viewRange()[0][0]
+        for entry in self.dataplot:
+            label = entry[-1] # last item in each dataplot entry is always the label
+            label.setPos(x0, label.pos().y())
+
     def init_plot(self, num):
         i = num
         if self.isDigital(i):
             newplot = self._digital_fill(i, [0], [0], 0.0)
+            newplot.append(self._label(self.ax2, i, 0.5, anchor=(0, 0.5))) # mid-height between 0 (baseline) and 1 (high)
         else:
-            newplot = [self.ax1.plot([0], [0], pen=self._pen(i))]
+            curve = self.ax1.plot([0], [0], pen=self._pen(i))
+            label = self._label(self.ax1, i, 0, anchor=(0, 1)) # anchor's bottom-left sits at the point -> text renders above it
+            newplot = [curve, label]
         self.dataplot.append(newplot)
         if i in self.checkedChs:
             self.checkboxChs[i].setStyleSheet('background-color: rgba('+ self.colortable_pyqt[i]  + ', 255 ); \
@@ -416,15 +447,26 @@ class GoodTimeWindow(QtW.QMainWindow):
         i = int(boxtext.text()[2:5])
         if self.checkboxChs[i].isChecked():
             self.checkedChs.append(i)
+            x = self.x - self.timeoffset
             if i in self.listDig:
                 self.checkedDig.append(i)
                 offset = -1.1*float(self.checkedDig.index(i)) # shift digital lines according to the position in the list
-                newplot = self._digital_fill(i, self.x - self.timeoffset, self.chselect(i) + offset, offset)
+                y = self.chselect(i) + offset
+                newplot = self._digital_fill(i, x, y, offset)
+                newplot.append(self._label(self.ax2, i, offset + 0.5, anchor=(0, 0.5)))
             else:
-                newplot = [self.ax1.plot(self.x - self.timeoffset, self.chselect(i), pen=self._pen(i))]
+                y = self.chselect(i)
+                curve = self.ax1.plot(x, y, pen=self._pen(i))
+                label = self._label(self.ax1, i, y[0], anchor=(0, 1))
+                newplot = [curve, label]
             self.checkboxChs[i].setStyleSheet('background-color:rgba('+  self.colortable_pyqt[i]  + ', 255 ) ;\
                                               font-weight:bold; color:black;')
             self.dataplot.append(newplot)
+            
+            if not self.xlims_are_set:
+                self.ax1.setXRange(np.min(x), np.max(x))
+                self.ax2.setXRange(np.min(x), np.max(x))
+                self.xlims_are_set = True
         else:
             self.checkboxChs[i].setStyleSheet('background-color:rgba('+  self.colortable_pyqt[i]  + ', 32) ;\
                                               font-weight:normal;color:white;')
@@ -442,9 +484,11 @@ class GoodTimeWindow(QtW.QMainWindow):
                 for j, jj in enumerate(self.checkedChs): # to reposition the digital lines
                     if jj in self.checkedDig:
                         delta = 1.1*float(old_checkedDig.index(jj) - self.checkedDig.index(jj))
-                        curve, base = self.dataplot[j][0], self.dataplot[j][1]
+                        curve, base, label = self.dataplot[j][0], self.dataplot[j][1], self.dataplot[j][3]
                         curve.setData(curve.xData, curve.yData + delta) # shift the line...
-                        base.setData(base.xData, base.yData + delta)    # ...and its fill baseline together
+                        base.setData(base.xData, base.yData + delta)    # ...and its fill baseline...
+                        label.setPos(label.pos().x(), label.pos().y() + delta) # ...and its label together
+            
 
     def update_plot(self):
         """
@@ -458,7 +502,10 @@ class GoodTimeWindow(QtW.QMainWindow):
                 self.dataplot[i][0].setData(x, self.chselect(idx) + offset)
                 self.dataplot[i][1].setData(x, np.full_like(x, offset, dtype=float))
             else:
-                self.dataplot[i][0].setData(x, self.chselect(idx))
+                y = self.chselect(idx)
+                self.dataplot[i][0].setData(x, y)
+                label = self.dataplot[i][1]
+                label.setPos(label.pos().x(), y[0]) # keep current x (tracked by _updateLabelX), refresh y to new data
 
     def clear_plot(self):
         for i in range(len(self.dataplot)):
