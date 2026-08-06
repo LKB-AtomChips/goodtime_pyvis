@@ -72,7 +72,7 @@ class GoodTimeWindow(QtW.QMainWindow):
         self.ax1.enableAutoRange(axis='y', enable=True)
         self.ax2.enableAutoRange(axis='y', enable=True)
         self.reset_data
-        self.canvas.setMinimumSize(900, 500)
+        # self.canvas.setMinimumSize(900, 500)
 
         # Widgets
         self.startbutton = QtW.QPushButton('Start', checkable=True)
@@ -335,11 +335,27 @@ class GoodTimeWindow(QtW.QMainWindow):
         """ Builds a pyqtgraph pen for a given channel from self.colortable """
         r, g, b = self.colortable[channel]
         return pg.mkPen(color=(int(r*255), int(g*255), int(b*255)), width=self.linewidth)
+    
+    def _blackpen(self):
+        """ Helper pen for drawing baseline of channel """
+        return pg.mkPen(color = (0, 0, 0, 0))
+
+    def _brush(self, channel, alpha=153): # alpha=153/255 = 0.6
+        r, g, b = self.colortable[channel]
+        return pg.mkBrush(int(r*255), int(g*255), int(b*255), alpha)
+
+    def _digital_fill(self, channel, x, y, baseline):
+        """ Digital channel trace: a line plus a shaded fill down to its own zero/baseline level """
+        curve = self.ax2.plot(x, y, pen=self._pen(channel))
+        base = self.ax2.plot(x, baseline * np.ones_like(x), pen=self._blackpen())
+        fill = pg.FillBetweenItem(curve, base, brush=self._brush(channel))
+        self.ax2.addItem(fill)
+        return [curve, base, fill]
 
     def init_plot(self, num):
         i = num
         if self.isDigital(i):
-            newplot = [self.ax2.plot([0], [0], pen=self._pen(i))]
+            newplot = self._digital_fill(i, [0], [0], 0.0)
         else:
             newplot = [self.ax1.plot([0], [0], pen=self._pen(i))]
         self.dataplot.append(newplot)
@@ -359,8 +375,8 @@ class GoodTimeWindow(QtW.QMainWindow):
             self.checkedChs.append(i)
             if i in self.listDig:
                 self.checkedDig.append(i)
-                newplot = [self.ax2.plot(self.x - self.timeoffset, self.chselect(i) - 1.1*float(self.checkedDig.index(i)),
-                                         pen=self._pen(i))] # shift digital lines according to the position in the list
+                offset = -1.1*float(self.checkedDig.index(i)) # shift digital lines according to the position in the list
+                newplot = self._digital_fill(i, self.x - self.timeoffset, self.chselect(i) + offset, offset)
             else:
                 newplot = [self.ax1.plot(self.x - self.timeoffset, self.chselect(i), pen=self._pen(i))]
             self.checkboxChs[i].setStyleSheet('background-color:rgba('+  self.colortable_pyqt[i]  + ', 255 ) ;\
@@ -372,7 +388,8 @@ class GoodTimeWindow(QtW.QMainWindow):
             if i in self.checkedChs:
                 idx2remove = self.checkedChs.index(i)
                 target_ax = self.ax2 if self.isDigital(i) else self.ax1
-                target_ax.removeItem(self.dataplot[idx2remove][0]) # not remove list, but remove line
+                for item in self.dataplot[idx2remove]: # curve (+ baseline/fill for digital channels)
+                    target_ax.removeItem(item)
                 del self.dataplot[idx2remove]
                 self.checkedChs.remove(i)
             if i in self.checkedDig:
@@ -381,9 +398,10 @@ class GoodTimeWindow(QtW.QMainWindow):
                 self.checkedDig.remove(i)               # new list to determine how much they should be shifted
                 for j, jj in enumerate(self.checkedChs): # to reposition the digital lines
                     if jj in self.checkedDig:
-                        curve = self.dataplot[j][0]
-                        dataOld = curve.yData # get data of the old line (to be shifted)
-                        curve.setData(curve.xData, dataOld + 1.1*float(old_checkedDig.index(jj) - self.checkedDig.index(jj)))
+                        delta = 1.1*float(old_checkedDig.index(jj) - self.checkedDig.index(jj))
+                        curve, base = self.dataplot[j][0], self.dataplot[j][1]
+                        curve.setData(curve.xData, curve.yData + delta) # shift the line...
+                        base.setData(base.xData, base.yData + delta)    # ...and its fill baseline together
 
     def update_plot(self):
         """
@@ -393,16 +411,18 @@ class GoodTimeWindow(QtW.QMainWindow):
             idx = self.checkedChs[i]
             x = self.x - self.timeoffset
             if self.isDigital(idx):
-                y = self.chselect(idx) - 1.1*float(self.checkedDig.index(idx))
+                offset = -1.1*float(self.checkedDig.index(idx))
+                self.dataplot[i][0].setData(x, self.chselect(idx) + offset)
+                self.dataplot[i][1].setData(x, np.full_like(x, offset, dtype=float))
             else:
-                y = self.chselect(idx)
-            self.dataplot[i][0].setData(x, y)
+                self.dataplot[i][0].setData(x, self.chselect(idx))
 
     def clear_plot(self):
         for i in range(len(self.dataplot)):
             idx = self.checkedChs[i]
             target_ax = self.ax2 if self.isDigital(idx) else self.ax1
-            target_ax.removeItem(self.dataplot[i][0])
+            for item in self.dataplot[i]: # curve (+ baseline/fill for digital channels)
+                target_ax.removeItem(item)
             self.checkboxChs[idx].setChecked(False)
             self.checkboxChs[idx].setStyleSheet('background-color:rgba('+  self.colortable_pyqt[i]  + ', 32) \
                                               font-weight:normal; color:white;')
