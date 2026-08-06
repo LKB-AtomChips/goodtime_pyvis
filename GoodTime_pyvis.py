@@ -5,8 +5,9 @@ Updated for SAROCEMA starting Nov 2024
 @authors: tmazzoni, clement raphin
 """
 import sys
-import numpy as np
+import os
 import os.path as path
+import numpy as np
 import csv
 import colorsys
 from PyQt5 import QtCore, QtGui
@@ -63,7 +64,7 @@ class GoodTimeWindow(QtW.QMainWindow):
         self.ax1.showGrid(x=True, y=True, alpha=0.3)
         self.ax2 = self.canvas.addPlot(row=1, col=0)
         self.ax2.setLabel('left', 'Digital')
-        self.ax2.setLabel('bottom', 't', units='ms')
+        self.ax2.setLabel('bottom', 't (ms)')
         self.ax2.setYRange(0, 1)
         self.ax2.showGrid(x=True, y=True, alpha=0.3)
         self.ax2.getAxis('left').setStyle(showValues=False)
@@ -186,7 +187,6 @@ class GoodTimeWindow(QtW.QMainWindow):
         self.vbl.addLayout(self.checkLayoutAna)
         self.vbl.addLayout(self.checkLayoutDig)
         
-        self.setLayout(self.vbl) # compose grid layout
         self.show() # show main window
         fg = self.frameGeometry()  # geometry of the main window
         cp = QtW.QDesktopWidget().availableGeometry().center() # center point of screen
@@ -447,7 +447,7 @@ class GoodTimeWindow(QtW.QMainWindow):
         self.goodTime_thread.quit(); self.goodTime_thread.wait()
         self._saveSettings()
 #        np.seterr(**self.oldsett)  # reset numpy to default settings
-        self.close()
+        event.accept()
 
 class GoodTimeControl(QtCore.QObject):
     goodTimeData = QtCore.pyqtSignal(object)
@@ -566,4 +566,8 @@ if __name__ == '__main__':
     goodTimeSeq.activateWindow()
     app.aboutToQuit.connect(app.deleteLater)
     qdarktheme.setup_theme()
-    app.exec_()            
+    app.exec_()
+    # pyqtgraph's per-plot context menu (QMenu containing a QWidgetAction) segfaults when
+    # PyQt5/sip destroys it during normal interpreter shutdown. Skip Python's teardown entirely;
+    # all app-level cleanup (thread stop, settings save) already happened in closeEvent().
+    os._exit(0)
