@@ -162,10 +162,15 @@ class GoodTimeWindow(QtW.QMainWindow):
         indexAna, indexDig = 0, 0
         
         self.checkboxChs = []
-        
+        self._maxNameLen = None # current channel-name truncation length; recomputed to fit the window width
+        self._resizeTimer = QtCore.QTimer(self, singleShot=True) # debounces _updateCheckboxLabels while the window is being dragged
+        self._resizeTimer.timeout.connect(self._updateCheckboxLabels)
+
         #Initializing checkboxes
         for idx in range(self.Nchannels):
+
             self.checkboxChs.append(QtW.QCheckBox('Ch' + str(idx).zfill(3) + ':' + self.chNames[idx]))
+            self.checkboxChs[idx].setToolTip('Ch' + str(idx).zfill(3) + ':' + self.chNames[idx])
             if idx in self.checkedChs:
                 self.init_plot(idx)
                 self.checkboxChs[idx].setChecked(True)
@@ -186,7 +191,9 @@ class GoodTimeWindow(QtW.QMainWindow):
         self.vbl.addLayout(self.buttonLayout)
         self.vbl.addLayout(self.checkLayoutAna)
         self.vbl.addLayout(self.checkLayoutDig)
-        
+
+        self._updateCheckboxLabels(self.Desktop.width()) # size labels for the screen before the window is even shown
+
         self.show() # show main window
         fg = self.frameGeometry()  # geometry of the main window
         cp = QtW.QDesktopWidget().availableGeometry().center() # center point of screen
@@ -194,6 +201,7 @@ class GoodTimeWindow(QtW.QMainWindow):
         self.move(fg.topLeft()) # top left of rectangle becomes top left of window centering it
         self.setWindowTitle("GoodTime Python Visualization for SAROCEMA sequences")
         self.showMaximized() # MAKE IT BIG
+        QtCore.QTimer.singleShot(0, self._updateCheckboxLabels) # re-fit once the real window geometry has settled
         
         # Window icon
         app_icon = QtGui.QIcon()
@@ -209,7 +217,28 @@ class GoodTimeWindow(QtW.QMainWindow):
     def change_timeoffset(self):
         self.timeoffset = self.timeoffsetSpinbox.value()
         self.update_plot()
-        
+
+    def _updateCheckboxLabels(self, window_width=None):
+        """ Truncates channel names as much as needed to fit 8 checkboxes per row in the given (or current) window width """
+        if window_width is None:
+            window_width = self.width()
+        n_cols = 8
+        col_width = max(window_width // n_cols, 60)
+        fm = QtGui.QFontMetrics(self.checkboxChs[0].font())
+        overhead = 40 # checkbox indicator + spacing/margins
+        text_budget = max(col_width - overhead - fm.horizontalAdvance('Ch000:'), fm.averageCharWidth())
+        maxNameLen = max(int(text_budget // fm.averageCharWidth()), 1)
+        if maxNameLen == self._maxNameLen:
+            return
+        self._maxNameLen = maxNameLen
+        for idx in range(self.Nchannels):
+            self.checkboxChs[idx].setText('Ch' + str(idx).zfill(3) + ':' + self.chNames[idx][:maxNameLen])
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if getattr(self, 'checkboxChs', None):
+            self._resizeTimer.start(150) # wait for resizing/dragging to settle before relabeling 120 checkboxes
+
     def isDigital(self, chnumber):
         """ Returns True if chnumber represents a digital channel. Edit this if more chnumbers need to be accounted for """
         if chnumber <= 31:
