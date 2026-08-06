@@ -155,44 +155,71 @@ class GoodTimeWindow(QtW.QMainWindow):
 #        self.buttonLayout.addWidget(self.savebutton,0,3)
         self.anaChLabel = QtW.QLabel("Analog channels")
         self.digChLabel = QtW.QLabel("Digital channels")
-        self.checkLayoutAna = QtW.QGridLayout()
-        self.checkLayoutDig = QtW.QGridLayout()
-        self.checkLayoutAna.addWidget(self.anaChLabel, 0, 0)
-        self.checkLayoutDig.addWidget(self.digChLabel, 0, 0)
-        indexAna, indexDig = 0, 0
-        
+        self.checkLayoutAna = QtW.QVBoxLayout()
+        self.checkLayoutDig = QtW.QVBoxLayout()
+
         self.checkboxChs = []
-        self._maxNameLen = None # current channel-name truncation length; recomputed to fit the window width
-        self._resizeTimer = QtCore.QTimer(self, singleShot=True) # debounces _updateCheckboxLabels while the window is being dragged
-        self._resizeTimer.timeout.connect(self._updateCheckboxLabels)
 
         #Initializing checkboxes
         for idx in range(self.Nchannels):
 
             self.checkboxChs.append(QtW.QCheckBox('Ch' + str(idx).zfill(3) + ':' + self.chNames[idx]))
-            self.checkboxChs[idx].setToolTip('Ch' + str(idx).zfill(3) + ':' + self.chNames[idx])
             if idx in self.checkedChs:
                 self.init_plot(idx)
                 self.checkboxChs[idx].setChecked(True)
             else:
                 self.checkboxChs[idx].setStyleSheet('background-color: rgba('+ self.colortable_pyqt[idx] + ', 32 );')
-                
+
             if  self.chNames[idx] != "Inactive":
                 if self.isDigital(idx):
-                    self.checkLayoutDig.addWidget(self.checkboxChs[idx],indexDig//8 + 1,indexDig%8)
-                    indexDig += 1
+                    self.checkLayoutDig.addWidget(self.checkboxChs[idx])
                 else:
-                    self.checkLayoutAna.addWidget(self.checkboxChs[idx],indexAna//8 + 1,indexAna%8)
-                    indexAna += 1
+                    self.checkLayoutAna.addWidget(self.checkboxChs[idx])
             self.checkboxChs[idx].clicked.connect(self.add_plot) # connect checkboxes click event
 
-        self.vbl = QtW.QVBoxLayout(self._main)
-        self.vbl.addWidget(self.canvas)
-        self.vbl.addLayout(self.buttonLayout)
-        self.vbl.addLayout(self.checkLayoutAna)
-        self.vbl.addLayout(self.checkLayoutDig)
+        # Right-hand panel: search box + scrollable channel list
+        self.channelSearch = QtW.QLineEdit()
+        self.channelSearch.setPlaceholderText("Filter channels...")
+        self.channelSearch.textChanged.connect(self._filterChannels)
 
-        self._updateCheckboxLabels(self.Desktop.width()) # size labels for the screen before the window is even shown
+        self.anaChLabel.setStyleSheet('font-weight:bold;')
+        self.digChLabel.setStyleSheet('font-weight:bold;')
+        channelSeparator = QtW.QFrame()
+        channelSeparator.setFrameShape(QtW.QFrame.HLine)
+        channelSeparator.setFrameShadow(QtW.QFrame.Sunken)
+
+        channelListWidget = QtW.QWidget()
+        channelListLayout = QtW.QVBoxLayout(channelListWidget)
+        channelListLayout.addWidget(self.anaChLabel)
+        channelListLayout.addLayout(self.checkLayoutAna)
+        channelListLayout.addWidget(channelSeparator)
+        channelListLayout.addWidget(self.digChLabel)
+        channelListLayout.addLayout(self.checkLayoutDig)
+        channelListLayout.addStretch(1)
+
+        self.channelScroll = QtW.QScrollArea()
+        self.channelScroll.setWidgetResizable(True)
+        self.channelScroll.setWidget(channelListWidget)
+
+        rightPanel = QtW.QWidget()
+        rightLayout = QtW.QVBoxLayout(rightPanel)
+        rightLayout.addWidget(self.channelSearch)
+        rightLayout.addWidget(self.channelScroll)
+        rightPanel.setMinimumWidth(220)
+
+        # Left-hand panel: plots + control buttons
+        leftPanel = QtW.QWidget()
+        leftLayout = QtW.QVBoxLayout(leftPanel)
+        leftLayout.addWidget(self.canvas)
+        leftLayout.addLayout(self.buttonLayout)
+
+        self.mainSplitter = QtW.QSplitter(QtCore.Qt.Horizontal)
+        self.mainSplitter.addWidget(leftPanel)
+        self.mainSplitter.addWidget(rightPanel)
+        self.mainSplitter.setSizes([int(self.Desktop.width()*0.78), int(self.Desktop.width()*0.22)])
+
+        self.vbl = QtW.QVBoxLayout(self._main)
+        self.vbl.addWidget(self.mainSplitter)
 
         self.show() # show main window
         fg = self.frameGeometry()  # geometry of the main window
@@ -201,7 +228,6 @@ class GoodTimeWindow(QtW.QMainWindow):
         self.move(fg.topLeft()) # top left of rectangle becomes top left of window centering it
         self.setWindowTitle("GoodTime Python Visualization for SAROCEMA sequences")
         self.showMaximized() # MAKE IT BIG
-        QtCore.QTimer.singleShot(0, self._updateCheckboxLabels) # re-fit once the real window geometry has settled
         
         # Window icon
         app_icon = QtGui.QIcon()
@@ -218,26 +244,14 @@ class GoodTimeWindow(QtW.QMainWindow):
         self.timeoffset = self.timeoffsetSpinbox.value()
         self.update_plot()
 
-    def _updateCheckboxLabels(self, window_width=None):
-        """ Truncates channel names as much as needed to fit 8 checkboxes per row in the given (or current) window width """
-        if window_width is None:
-            window_width = self.width()
-        n_cols = 8
-        col_width = max(window_width // n_cols, 60)
-        fm = QtGui.QFontMetrics(self.checkboxChs[0].font())
-        overhead = 40 # checkbox indicator + spacing/margins
-        text_budget = max(col_width - overhead - fm.horizontalAdvance('Ch000:'), fm.averageCharWidth())
-        maxNameLen = max(int(text_budget // fm.averageCharWidth()), 1)
-        if maxNameLen == self._maxNameLen:
-            return
-        self._maxNameLen = maxNameLen
+    def _filterChannels(self, text):
+        """ Shows only the channels whose name or number contains the search text """
+        text = text.strip().lower()
         for idx in range(self.Nchannels):
-            self.checkboxChs[idx].setText('Ch' + str(idx).zfill(3) + ':' + self.chNames[idx][:maxNameLen])
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        if getattr(self, 'checkboxChs', None):
-            self._resizeTimer.start(150) # wait for resizing/dragging to settle before relabeling 120 checkboxes
+            if self.chNames[idx] == "Inactive":
+                continue
+            match = text in self.chNames[idx].lower() or text in str(idx).zfill(3)
+            self.checkboxChs[idx].setVisible(match)
 
     def isDigital(self, chnumber):
         """ Returns True if chnumber represents a digital channel. Edit this if more chnumbers need to be accounted for """
