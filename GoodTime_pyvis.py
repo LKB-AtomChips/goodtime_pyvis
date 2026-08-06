@@ -8,11 +8,10 @@ import sys
 import numpy as np
 import os.path as path
 import csv
+import colorsys
 from PyQt5 import QtCore, QtGui
 import PyQt5.QtWidgets as QtW
-import matplotlib.pyplot as plt
-import matplotlib.colors
-from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg, NavigationToolbar2QT
+import pyqtgraph as pg
 import json
 import logging
 from datetime import datetime
@@ -32,8 +31,7 @@ class GoodTimeWindow(QtW.QMainWindow):
         self.setWindowTitle('goodTime_sequence')
         self._main = QtW.QWidget()
         self.setCentralWidget(self._main)
-		
-        plt.style.use('dark_background')
+
         color = self._main.palette().color(QtGui.QPalette.Background)
         red, green, blue = color.red()/256, color.green()/256, color.blue()/256
         # self.windowcolor = (red, green, blue)
@@ -56,29 +54,24 @@ class GoodTimeWindow(QtW.QMainWindow):
         self.goodTime_thread.start()
         
         # Canvas
-        figwidth, figheight = 12, 5.3
-        self.fig = plt.Figure(figsize=(figwidth,figheight) )#, facecolor=self.windowcolor)
-        self.canvas = FigureCanvasQTAgg(self.fig)
-        self.navi_toolbar = NavigationToolbar2QT(self.canvas, self)
-        self.ax1 = self.fig.add_subplot(2,1,1)
-        self.ax1.set_ylabel('Analog [V]', fontsize=12)
-        self.ax1.set_xlim(0, 1); self.ax1.set_ylim(-1, 1)
-        self.ax1.tick_params(axis='both', which='major', labelsize=8)
-        self.ax2 = self.fig.add_subplot(2,1,2,sharex=self.ax1) 
-        self.ax2.set_ylabel('Digital', fontsize=12)
-        self.ax2.set_xlabel("t (ms)")
-        self.ax2.set_ylim(0, 1) # shared x
-        self.ax2.tick_params(axis='both', which='major', labelsize=8)
-        self.ax2.set_yticklabels([])
-        self.ax1.set_autoscalex_on(1); self.ax2.set_autoscalex_on(1)
-        self.ax1.set_autoscaley_on(1); self.ax2.set_autoscaley_on(1)
-        self.ax1.grid()
-        self.ax2.grid()
+        pg.setConfigOptions(antialias=True)
+        self.canvas = pg.GraphicsLayoutWidget()
+        self.canvas.setBackground('k')
+        self.ax1 = self.canvas.addPlot(row=0, col=0)
+        self.ax1.setLabel('left', 'Analog', units='V')
+        self.ax1.setXRange(0, 1); self.ax1.setYRange(-1, 1)
+        self.ax1.showGrid(x=True, y=True, alpha=0.3)
+        self.ax2 = self.canvas.addPlot(row=1, col=0)
+        self.ax2.setLabel('left', 'Digital')
+        self.ax2.setLabel('bottom', 't', units='ms')
+        self.ax2.setYRange(0, 1)
+        self.ax2.showGrid(x=True, y=True, alpha=0.3)
+        self.ax2.getAxis('left').setStyle(showValues=False)
+        self.ax2.setXLink(self.ax1) # shared x
+        self.ax1.enableAutoRange(axis='y', enable=True)
+        self.ax2.enableAutoRange(axis='y', enable=True)
         self.reset_data
-        self.fig.tight_layout()
-        # self.canvas.resize(figwidth*self.fig.dpi, figheight*self.fig.dpi)
-        self.canvas.setMinimumSize(int(figwidth*self.fig.dpi), int(figheight*self.fig.dpi))
-        self.canvas.draw()
+        self.canvas.setMinimumSize(900, 500)
 
         # Widgets
         self.startbutton = QtW.QPushButton('Start', checkable=True)
@@ -135,13 +128,12 @@ class GoodTimeWindow(QtW.QMainWindow):
                     except IndexError:
                         break
                 return float(sum % limit)/limit
-            
-            col = plt.cm.rainbow(hash(name))
-            return col
-            # return matplotlib.colors.to_hex(col, keep_alpha=True)
-        
+
+            r, g, b = colorsys.hsv_to_rgb(hash(name), 1.0, 1.0)
+            return (r, g, b)
+
         def convert_to_style(color):
-            r, g, b = matplotlib.colors.to_rgb(color)
+            r, g, b = color
             return f"{r*255:.0f}, {g*255:.0f}, {b*255:.0f}"
             
         self.colortable = [color(k) for k in range(self.Nchannels)]
@@ -189,7 +181,6 @@ class GoodTimeWindow(QtW.QMainWindow):
             self.checkboxChs[idx].clicked.connect(self.add_plot) # connect checkboxes click event
 
         self.vbl = QtW.QVBoxLayout(self._main)
-        self.vbl.addWidget(self.navi_toolbar)
         self.vbl.addWidget(self.canvas)
         self.vbl.addLayout(self.buttonLayout)
         self.vbl.addLayout(self.checkLayoutAna)
@@ -340,12 +331,17 @@ class GoodTimeWindow(QtW.QMainWindow):
     ####                             PLOTTING                                   ####
     ################################################################################
     
+    def _pen(self, channel):
+        """ Builds a pyqtgraph pen for a given channel from self.colortable """
+        r, g, b = self.colortable[channel]
+        return pg.mkPen(color=(int(r*255), int(g*255), int(b*255)), width=self.linewidth)
+
     def init_plot(self, num):
         i = num
         if self.isDigital(i):
-            newplot = self.ax2.plot([0], [0], "-", color = self.colortable[i])
+            newplot = [self.ax2.plot([0], [0], pen=self._pen(i))]
         else:
-            newplot = self.ax1.plot([0], [0], "-", color = self.colortable[i])
+            newplot = [self.ax1.plot([0], [0], pen=self._pen(i))]
         self.dataplot.append(newplot)
         if i in self.checkedChs:
             self.checkboxChs[i].setStyleSheet('background-color: rgba('+ self.colortable_pyqt[i]  + ', 255 ); \
@@ -353,9 +349,9 @@ class GoodTimeWindow(QtW.QMainWindow):
         else:
             self.checkboxChs[i].setStyleSheet('background-color: rgba('+ self.colortable_pyqt[i] + ', 32 ); \
                                               font-weight:normal; color:white;')
-            
+
         return True
-    
+
     def add_plot(self):
         boxtext = self.sender()
         i = int(boxtext.text()[2:5])
@@ -363,27 +359,20 @@ class GoodTimeWindow(QtW.QMainWindow):
             self.checkedChs.append(i)
             if i in self.listDig:
                 self.checkedDig.append(i)
-                newplot = self.ax2.plot(self.x- self.timeoffset, self.chselect(i) - 1.1*float(self.checkedDig.index(i)), '-',
-                                        lw = self.linewidth, color = self.colortable[i]) # shift digital lines according to the position in the list
-                # ydata = self.chselect(i)
-                # newplot = self.ax2.fill_between(self.x- self.timeoffset, ydata - 1.1*float(self.checkedDig.index(i)),
-                                                # np.multiply(ydata, 0.01) - 1.1*float(self.checkedDig.index(i)), '-',  color = self.colortable[i]) # shift digital lines according to the position in the list
-                # newplot = self.ax2.fill_between(self.x- self.timeoffset, self.chselect(i) - 1.1*float(self.checkedDig.index(i)),
-                                                # 0* self.chselect(i) - 1.1*float(self.checkedDig.index(i)), '-') # shift digital lines according to the position in the list
-              
+                newplot = [self.ax2.plot(self.x - self.timeoffset, self.chselect(i) - 1.1*float(self.checkedDig.index(i)),
+                                         pen=self._pen(i))] # shift digital lines according to the position in the list
             else:
-                newplot = self.ax1.plot(self.x- self.timeoffset, self.chselect(i), '-', 
-                                        lw = self.linewidth, color = self.colortable[i])
-            # self.checkboxChs[i].setStyleSheet('color:'+ newplot[0].get_color() + ';')
+                newplot = [self.ax1.plot(self.x - self.timeoffset, self.chselect(i), pen=self._pen(i))]
             self.checkboxChs[i].setStyleSheet('background-color:rgba('+  self.colortable_pyqt[i]  + ', 255 ) ;\
                                               font-weight:bold; color:black;')
             self.dataplot.append(newplot)
         else:
             self.checkboxChs[i].setStyleSheet('background-color:rgba('+  self.colortable_pyqt[i]  + ', 32) ;\
                                               font-weight:normal;color:white;')
-            if i in self.checkedChs: 
+            if i in self.checkedChs:
                 idx2remove = self.checkedChs.index(i)
-                self.dataplot[idx2remove].pop(0).remove() # not remove list, but remove line
+                target_ax = self.ax2 if self.isDigital(i) else self.ax1
+                target_ax.removeItem(self.dataplot[idx2remove][0]) # not remove list, but remove line
                 del self.dataplot[idx2remove]
                 self.checkedChs.remove(i)
             if i in self.checkedDig:
@@ -391,49 +380,39 @@ class GoodTimeWindow(QtW.QMainWindow):
                 old_checkedDig = self.checkedDig.copy() # save old list to know how much they were shifted
                 self.checkedDig.remove(i)               # new list to determine how much they should be shifted
                 for j, jj in enumerate(self.checkedChs): # to reposition the digital lines
-                    if jj in self.checkedDig: 
-                        dataOld = self.dataplot[j][0].get_ydata() # get data of the old line (to be shifted)
-                        self.dataplot[j][0].set_ydata(dataOld + 1.1*float(old_checkedDig.index(jj) - self.checkedDig.index(jj)))
-                
-        # self.ax1.relim(); self.ax2.relim()
-        self.ax1.autoscale(axis='y');self.ax2.autoscale(axis='y')
-        self.canvas.draw() 
-        
+                    if jj in self.checkedDig:
+                        curve = self.dataplot[j][0]
+                        dataOld = curve.yData # get data of the old line (to be shifted)
+                        curve.setData(curve.xData, dataOld + 1.1*float(old_checkedDig.index(jj) - self.checkedDig.index(jj)))
+
     def update_plot(self):
         """
         Updates plot with new data.
         """
         for i in range(len(self.dataplot)):
-            self.dataplot[i][0].set_xdata(self.x - self.timeoffset)
             idx = self.checkedChs[i]
+            x = self.x - self.timeoffset
             if self.isDigital(idx):
-                self.dataplot[i][0].set_ydata(self.chselect(self.checkedChs[i])-1.1*float(self.checkedDig.index(idx)))     
+                y = self.chselect(idx) - 1.1*float(self.checkedDig.index(idx))
             else:
-                self.dataplot[i][0].set_ydata(self.chselect(self.checkedChs[i]))
-        # self.ax1.set_xlim(self.x[0] - self.timeoffset,self.x[-1]- self.timeoffset)  
-        # self.ax1.relim(); self.ax2.relim()
-#        self.ax1.autoscale();self.ax2.autoscale()        
-        self.canvas.draw()
-        
+                y = self.chselect(idx)
+            self.dataplot[i][0].setData(x, y)
+
     def clear_plot(self):
         for i in range(len(self.dataplot)):
-            self.dataplot[i].pop(0).remove()
-            self.checkboxChs[self.checkedChs[i]].setChecked(False)
-            self.checkboxChs[self.checkedChs[i]].setStyleSheet('background-color:rgba('+  self.colortable_pyqt[i]  + ', 32) \
+            idx = self.checkedChs[i]
+            target_ax = self.ax2 if self.isDigital(idx) else self.ax1
+            target_ax.removeItem(self.dataplot[i][0])
+            self.checkboxChs[idx].setChecked(False)
+            self.checkboxChs[idx].setStyleSheet('background-color:rgba('+  self.colortable_pyqt[i]  + ', 32) \
                                               font-weight:normal; color:white;')
         self.dataplot = []
         self.checkedChs = []
         self.checkedDig = []
-        self.ax1.set_xlim(self.x[0] - self.timeoffset,self.x[-1]- self.timeoffset)  
-#        self.ax2.set_xlim(self.x[0],self.x[-1])  
-#        self.ax1.set_ylim(0,1)
-        self.canvas.draw()
-        
+        self.ax1.setXRange(self.x[0] - self.timeoffset, self.x[-1] - self.timeoffset)
+
     def reset_zoom(self):
-        self.ax1.set_xlim(self.x[0]- self.timeoffset,self.x[-1]- self.timeoffset)  
-#        self.ax2.set_xlim(self.x[0],self.x[-1])  
-        self.ax1.autoscale(axis='y'); self.ax2.autoscale(axis='y')
-        self.canvas.draw()
+        self.ax1.setXRange(self.x[0] - self.timeoffset, self.x[-1] - self.timeoffset)
     
     def reset_data(self):
 #        self.data, self.x, self.datatemp = [],[],[]
