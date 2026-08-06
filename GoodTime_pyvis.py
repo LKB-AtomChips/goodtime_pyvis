@@ -20,7 +20,7 @@ import qdarktheme
 
 class GoodTimeWindow(QtW.QMainWindow):
     
-    def __init__(self, fileName, commondef = "_goodtime_commondef/241128_SAROC_Commondef.sqi"):
+    def __init__(self, fileName, commondef = "_goodtime_commondef/241128_SAROC_Commondef.sqi", simulate=False):
         super().__init__()
         
         self.fileName = fileName
@@ -283,7 +283,8 @@ class GoodTimeWindow(QtW.QMainWindow):
     def getlabels(self, commondef_fname):
         # listed_names = np.genfromtxt(commondef_fname, dtype='str', comments='//', delimiter = ' = ', skip_header=15, max_rows=self.Nchannels + 5, usecols=(0,))
         listed_names = np.genfromtxt(commondef_fname, dtype='str', comments='//', delimiter = '\n',
-                                     skip_header=15, max_rows=self.Nchannels, usecols=(0,))
+                                     skip_header=15, max_rows=self.Nchannels, usecols=(0,),
+                                     encoding='latin1')
         return self._formatlist(listed_names)
     
     @QtCore.pyqtSlot(object)
@@ -518,15 +519,71 @@ class GoodTimeControl(QtCore.QObject):
         time = datetime.now().strftime("%H:%M:%S")
         logging.info("@ " + time + f': Loading dataset #{self.startcount}')
             
+
+class GoodTimeControlDummy(QtCore.QObject):
+    goodTimeData = QtCore.pyqtSignal(object)
+    
+    def __init__(self, fileName):
+        super().__init__()
+        self.fileName = fileName
+        self.lastmodtime = path.getmtime(self.fileName)
+        self.active = False
+        self.timer = QtCore.QTimer(self, )
+        # self.timer.timeout.connect(self.acquire)
+        self.startcount = 0
+        self.dataRetriever()
+        
+    @QtCore.pyqtSlot()
+    def start(self):
+        pass
+        # self.timer.start()
+        
+    @QtCore.pyqtSlot(bool)
+    def setSeqPlotState(self, state):
+        self.active = state
+        
+    @QtCore.pyqtSlot()
+    def acquire(self):
+        """ this is the method running indefinitly in the associated thread """
+        if self.active:
+            self.get_data()
+    
+    def get_data(self):
+        self.lastmodtimeNOW = path.getmtime(self.fileName + '/AnaBuffer1.bin')
+        if self.startcount == 0:
+            self.dataRetriever()
+        if abs(self.lastmodtimeNOW - self.lastmodtime) >= 0.2:
+            self.dataRetriever()
             
+    def dataRetriever(self):
+        Device2 = np.fromfile(self.fileName + '/AnaBuffer1.bin', dtype=np.int16).reshape(-1,8)
+        Device3 = np.fromfile(self.fileName + '/AnaBuffer2.bin', dtype=np.int16).reshape(-1,32)
+        Device5ana = np.fromfile(self.fileName + '/AnaBuffer3.bin', dtype=np.int16).reshape(-1,4)
+        Device1 = np.fromfile(self.fileName + '/DigBuffer1.bin', dtype=np.uint8).reshape(-1,1)
+        Device1 = np.flip(np.unpackbits(Device1, axis=1), axis=1).reshape(-1,32)
+        Device5dig = np.fromfile(self.fileName + '/DigBuffer2.bin', dtype=np.uint8).reshape(-1,1)
+        Device5dig = np.flip(np.unpackbits(Device5dig, axis=1), axis=1).reshape(-1,32)
+        dataout = [Device1, Device2, Device3, Device5ana, Device5dig]
+        
+        self.lastmodtime = self.lastmodtimeNOW
+        self.goodTimeData.emit(dataout)
+        self.startcount += 1
+        time = datetime.now().strftime("%H:%M:%S")
+        logging.info("@ " + time + f': Loading dataset #{self.startcount}')
+            
+                        
 
 if __name__ == '__main__':
     logging.basicConfig(level=logging.INFO)
     app = QtCore.QCoreApplication.instance() # checks if QApplication already exists 
     if app is None: # create QApplication if it doesnt exist 
         app = QtW.QApplication(sys.argv)
-    goodtimefolder = "//MOUFFETARD/goodTime_exchange"
-    goodTimeSeq = GoodTimeWindow(goodtimefolder, commondef=goodtimefolder + '/SAROC_Commondefs_2026_04_16.sqi')
+    # goodtimefolder = "//MOUFFETARD/goodTime_exchange"
+    # commondefpath = goodtimefolder + '/SAROC_Commondefs_2026_04_16.sqi'
+    goodtimefolder = "_sampleGTfiles"
+    commondefpath = "_sampleGTfiles/SAROC_Commondefs_2026_07_24.sqi"
+    goodTimeSeq = GoodTimeWindow(goodtimefolder, commondef=commondefpath,
+                                 simulate=True)
     goodTimeSeq.activateWindow()
     app.aboutToQuit.connect(app.deleteLater)
     qdarktheme.setup_theme()
