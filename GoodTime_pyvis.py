@@ -117,6 +117,24 @@ class GoodTimeWindow(QtW.QMainWindow):
         
         self.timeoffsetSpinbox.valueChanged.connect(self.change_timeoffset)
         
+        # Cursors toggling
+        self.cursors_ax1 = pg.LinearRegionItem(values=(800, 1000))
+        self.cursors_ax2 = pg.LinearRegionItem(values=(800, 1000))
+        self.cursors_ax1.sigRegionChanged.connect(self._move_cursor2)
+        self.cursors_ax2.sigRegionChanged.connect(self._move_cursor1)
+        self.togglecursorscheckbox = QtW.QCheckBox('Show Cursors')
+        self.togglecursorscheckbox.clicked.connect(self._toggle_cursors)
+        
+        # Cursor label for time diff
+        self.cursorlabel = pg.TextItem(text = f"",
+                                       color=(255, 255, 255), anchor=(0, 0))
+        self.cursorlabel.setFlag(self.cursorlabel.GraphicsItemFlag.ItemIgnoresTransformations)
+        self.cursorlabel.setPos(100, 20)
+        self.cursorlabel.setParentItem(self.ax1)
+        # self.cursorlabel.setPos(np.average(self.cursors_ax1.getRegion()), self.ax1.getV"iewBox().viewRange()[0][1])
+        # label.setPos(ax.getViewBox().viewRange()[0][0], y0)
+        # ax.addItem(label, ignoreBounds=True) # excluded from autoRange, else the label (tracking the view) and
+        # self.ax1.addItem(self.cursorlabel, ignoreBounds=True) # excluded from autoRange, else the label (tracking the view) and
         
         ## Generating list of digital channel numbers
         self.listDig = [k for k in range(self.Nchannels) if self.isDigital(k)]
@@ -166,6 +184,8 @@ class GoodTimeWindow(QtW.QMainWindow):
         
         self.buttonLayout.addWidget(self.timeoffsetLabel,0,5)
         self.buttonLayout.addWidget(self.timeoffsetSpinbox,0,6)
+        
+        self.buttonLayout.addWidget(self.togglecursorscheckbox, 0, 7)
 #        self.buttonLayout.addWidget(self.savebutton,0,3)
         self.anaChLabel = QtW.QLabel("Analog channels")
         self.digChLabel = QtW.QLabel("Digital channels")
@@ -181,14 +201,13 @@ class GoodTimeWindow(QtW.QMainWindow):
             if idx in self.checkedChs:
                 self.init_plot(idx)
                 self.checkboxChs[idx].setChecked(True)
-            else:
-                self.checkboxChs[idx].setStyleSheet('background-color: rgba('+ self.colortable_pyqt[idx] + ', 32 );')
 
             if  self.chNames[idx] != "Inactive":
                 if self.isDigital(idx):
                     self.checkLayoutDig.addWidget(self.checkboxChs[idx])
                 else:
                     self.checkLayoutAna.addWidget(self.checkboxChs[idx])
+            self.checkboxChs[idx].setStyleSheet('background-color: rgba('+ self.colortable_pyqt[idx] + ', 32 );')
             self.checkboxChs[idx].clicked.connect(self.add_plot) # connect checkboxes click event
 
         # Right-hand panel: search box + scrollable channel list
@@ -442,7 +461,7 @@ class GoodTimeWindow(QtW.QMainWindow):
             newplot.append(self._label(self.ax2, i, 0.5, anchor=(0, 0.5))) # mid-height between 0 (baseline) and 1 (high)
         else:
             curve = self.ax1.plot([0], [0], pen=self._pen(i))
-            label = self._label(self.ax1, i, 0, anchor=(0, 1)) # anchor's bottom-left sits at the point -> text renders above it
+            label = self._label(self.ax1, i, 0, anchor=(0, 0)) # anchor's bottom-left sits at the point -> text renders above it
             newplot = [curve, label]
         self.dataplot.append(newplot)
         if i in self.checkedChs:
@@ -548,6 +567,29 @@ class GoodTimeWindow(QtW.QMainWindow):
             
             self.data_arrived = False
         self.update_plot()
+    
+    def _toggle_cursors(self):
+        if self.togglecursorscheckbox.isChecked():
+            self.ax1.addItem(self.cursors_ax1)
+            self.ax2.addItem(self.cursors_ax2)
+            self._update_delta_t()
+        else:
+            self.ax1.removeItem(self.cursors_ax1)
+            self.ax2.removeItem(self.cursors_ax2)
+            self.cursorlabel.setText('')
+            
+    def _move_cursor2(self):
+        self.cursors_ax2.setRegion(self.cursors_ax1.getRegion())
+        self._update_delta_t()
+        
+    def _move_cursor1(self):
+        self.cursors_ax1.setRegion(self.cursors_ax2.getRegion())
+        self._update_delta_t()
+        
+    def _update_delta_t(self):
+        deltat = np.diff(self.cursors_ax1.getRegion())[0]
+        text = f"\u0394t = {deltat:.2f} ms"
+        self.cursorlabel.setText(text)
     
 #    def save(self):
 #        if self.data != []:
