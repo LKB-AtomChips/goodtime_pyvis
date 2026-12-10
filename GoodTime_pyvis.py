@@ -31,7 +31,7 @@ class GoodTimeWindow(QtW.QMainWindow):
         self.config_filename = "config.json"
         self._loadSettings(defaultsettings=True)
         # GoodTime exp parameters (SAROC):
-        self.Nchannels = 130
+        self.Nchannels = 125
 
         self.setWindowTitle('goodTime_sequence')
         self._main = QtW.QWidget()
@@ -50,7 +50,9 @@ class GoodTimeWindow(QtW.QMainWindow):
         
         # Thread inizialization
         self.goodTime_thread = QtCore.QThread()
-        self.goodTime_worker = GoodTimeControl(self.fileName)
+        # simulate=True was previously accepted but ignored, so the disk-polling worker ran either way.
+        self.simulate = simulate
+        self.goodTime_worker = (GoodTimeControlDummy if simulate else GoodTimeControl)(self.fileName)
         self.goodTime_worker.moveToThread(self.goodTime_thread)
         self.goodTime_thread.started.connect(self.goodTime_worker.start)
         self.goodTime_thread.finished.connect(self.goodTime_worker.deleteLater)
@@ -59,7 +61,9 @@ class GoodTimeWindow(QtW.QMainWindow):
         self.goodTime_thread.start()
         
         # Canvas
-        pg.setConfigOptions(antialias=True)
+        # antialias=True makes every curve redraw noticeably more expensive during pan/zoom.
+        # On slow machines this is the single biggest cost, so it is off by default here.
+        pg.setConfigOptions(antialias=False)
         self.canvas = pg.GraphicsLayoutWidget()
         self.canvas.setBackground('k')
         self.ax1 = self.canvas.addPlot(row=0, col=0)
@@ -74,22 +78,27 @@ class GoodTimeWindow(QtW.QMainWindow):
         self.ax2.showGrid(x=True, y=True, alpha=0.3)
         self.ax2.getAxis('left').setStyle(showValues=False)
         self.ax2.setXLink(self.ax1) # shared x
-        self.ax1.getViewBox().sigXRangeChanged.connect(self._updateLabelX) # keep channel labels pinned to the visible left edge
+        # Repositioning every channel label on each intermediate x range change floods the scene
+        # with updates while dragging. Coalesce them onto a short single-shot timer instead.
+        self._labelXTimer = QtCore.QTimer(self, singleShot=True, interval=30)
+        self._labelXTimer.timeout.connect(self._updateLabelX)
+        self.ax1.getViewBox().sigXRangeChanged.connect(self._labelXTimer.start) # keep channel labels pinned to the visible left edge
         self.ax1.enableAutoRange(axis='y', enable=True)
-        self.ax2.enableAutoRange(axis='y', enable=True)
+        # Digital traces sit at known offsets (0, -1.1, -2.2, ...), so their y range can be computed
+        # directly. Autorange would instead rescan every item's bounds on each setData().
+        self.ax2.enableAutoRange(axis='y', enable=False)
         # Fix both left axes to the same reserved width so the two plots' x axes line up,
         # even though ax2 shows no tick values and would otherwise claim less space.
         axisWidth = QtGui.QFontMetrics(QtGui.QFont()).horizontalAdvance('-10.000') + 25
         self.ax1.getAxis('left').setWidth(axisWidth)
         self.ax2.getAxis('left').setWidth(axisWidth)
         self._updateRowStretch() # sized from self.checkedDig, already loaded by _loadSettings() above
-        self.reset_data
+        self._updateDigitalYRange()
         # self.canvas.setMinimumSize(900, 500)
 
         # Widgets
         self.startbutton = QtW.QPushButton('Start', checkable=True)
-        self.startbutton.clicked.connect(self.start_SeqPlot)
-        self.startbutton.toggled.connect(self.start_SeqPlot)
+        self.startbutton.toggled.connect(self.start_SeqPlot) # 'clicked' would fire this a second time per click
         self.startbutton.toggled.connect(self.goodTime_worker.setSeqPlotState)
         self.startbutton.setChecked(True)
 #        self.tracelabel = QtW.QLabel('0 traces in memory', self)
@@ -145,7 +154,10 @@ class GoodTimeWindow(QtW.QMainWindow):
         ##############
         #### ESTHETICS
         
-        self.linewidth = 2
+        # Qt's raster engine has a fast path for 1-pixel-wide pens; thicker pens are stroked as
+        # polygons, which is markedly slower on old GPUs/CPUs. Raise this back to 3 if you prefer
+        # the thicker look and your machine can afford it.
+        self.linewidth = 1
         
         # Color table
         isolumMap = pg.colormap.getFromColorcet('isolum') # perceptually uniform colormap
@@ -264,7 +276,7 @@ class GoodTimeWindow(QtW.QMainWindow):
         
         # Window icon
         app_icon = QtGui.QIcon()
-        app_icon.addFile('icons/GT_logo.ico', QtCore.QSize(32,32))
+        app_icon.addFile('icons/GT_logo.png', QtCore.QSize(32,32))
         self.setWindowIcon(app_icon)
 
         # Fixing an initialization problem (the dirty way)
@@ -416,21 +428,25 @@ class GoodTimeWindow(QtW.QMainWindow):
         r, g, b = self.colortable[channel]
         return pg.mkPen(color=(int(r*255), int(g*255), int(b*255)), width=self.linewidth)
     
-    def _blackpen(self):
-        """ Helper pen for drawing baseline of channel """
-        return pg.mkPen(color = (0, 0, 0, 0))
-
     def _brush(self, channel, alpha=153): # alpha=153/255 = 0.6
         r, g, b = self.colortable[channel]
         return pg.mkBrush(int(r*255), int(g*255), int(b*255), alpha)
 
+    def _tune(self, curve):
+        """ Draw only what is actually visible, at screen resolution.
+        Without this, every pan/zoom redraws all samples of every curve, most of which land
+        off-screen or on top of each other. 'peak' keeps square edges and narrow pulses intact. """
+        curve.setDownsampling(auto=True, method='peak')
+        curve.setClipToView(True)
+        return curve
+
     def _digital_fill(self, channel, x, y, baseline):
-        """ Digital channel trace: a line plus a shaded fill down to its own zero/baseline level """
-        curve = self.ax2.plot(x, y, pen=self._pen(channel))
-        base = self.ax2.plot(x, baseline * np.ones_like(x), pen=self._blackpen())
-        fill = pg.FillBetweenItem(curve, base, brush=self._brush(channel))
-        self.ax2.addItem(fill)
-        return [curve, base, fill]
+        """ Digital channel trace: one curve carrying its own shaded fill down to its baseline level.
+        Using PlotDataItem's fillLevel replaces the old curve + invisible baseline + FillBetweenItem
+        trio, i.e. one scene item per channel instead of three, and no polygon recomputed on redraw. """
+        curve = self.ax2.plot(x, y, pen=self._pen(channel),
+                              fillLevel=baseline, brush=self._brush(channel))
+        return [self._tune(curve)]
 
     def _label(self, ax, channel, y0, anchor):
         """ Channel-name text item, in the channel's color. Y is anchored to the given data value;
@@ -448,6 +464,12 @@ class GoodTimeWindow(QtW.QMainWindow):
             label = entry[-1] # last item in each dataplot entry is always the label
             label.setPos(x0, label.pos().y())
 
+    def _updateDigitalYRange(self):
+        """ Sets ax2's y range from the known digital offsets, replacing autorange (which would
+        rescan every item's data bounds on each setData call). """
+        bottom = -1.1*max(len(self.checkedDig) - 1, 0) - 0.2
+        self.ax2.setYRange(bottom, 1.2, padding=0)
+
     def _updateRowStretch(self):
         """ Gives the digital plot vertical space proportional to how many digital channels are shown,
         instead of a fixed 50/50 split that wastes space when only 1-2 channels are selected. """
@@ -460,7 +482,7 @@ class GoodTimeWindow(QtW.QMainWindow):
             newplot = self._digital_fill(i, [0], [0], 0.0)
             newplot.append(self._label(self.ax2, i, 0.5, anchor=(0, 0.5))) # mid-height between 0 (baseline) and 1 (high)
         else:
-            curve = self.ax1.plot([0], [0], pen=self._pen(i))
+            curve = self._tune(self.ax1.plot([0], [0], pen=self._pen(i)))
             label = self._label(self.ax1, i, 0, anchor=(0, 0)) # anchor's bottom-left sits at the point -> text renders above it
             newplot = [curve, label]
         self.dataplot.append(newplot)
@@ -487,7 +509,7 @@ class GoodTimeWindow(QtW.QMainWindow):
                 newplot.append(self._label(self.ax2, i, offset + 0.5, anchor=(0, 0.5)))
             else:
                 y = self.chselect(i)
-                curve = self.ax1.plot(x, y, pen=self._pen(i))
+                curve = self._tune(self.ax1.plot(x, y, pen=self._pen(i)))
                 label = self._label(self.ax1, i, y[0], anchor=(0, 1))
                 newplot = [curve, label]
             self.checkboxChs[i].setStyleSheet('background-color:rgba('+  self.colortable_pyqt[i]  + ', 255 ) ;\
@@ -515,12 +537,14 @@ class GoodTimeWindow(QtW.QMainWindow):
                 for j, jj in enumerate(self.checkedChs): # to reposition the digital lines
                     if jj in self.checkedDig:
                         delta = 1.1*float(old_checkedDig.index(jj) - self.checkedDig.index(jj))
-                        curve, base, label = self.dataplot[j][0], self.dataplot[j][1], self.dataplot[j][3]
-                        curve.setData(curve.xData, curve.yData + delta) # shift the line...
-                        base.setData(base.xData, base.yData + delta)    # ...and its fill baseline...
+                        curve, label = self.dataplot[j][0], self.dataplot[j][1]
+                        newoffset = -1.1*float(self.checkedDig.index(jj))
+                        curve.setData(curve.xData, curve.yData + delta,
+                                      fillLevel=newoffset)             # shift the line and its fill baseline...
                         label.setPos(label.pos().x(), label.pos().y() + delta) # ...and its label together
 
         self._updateRowStretch()
+        self._updateDigitalYRange()
 
     def update_plot(self):
         """
@@ -531,8 +555,7 @@ class GoodTimeWindow(QtW.QMainWindow):
             x = self.x - self.timeoffset
             if self.isDigital(idx):
                 offset = -1.1*float(self.checkedDig.index(idx))
-                self.dataplot[i][0].setData(x, self.chselect(idx) + offset)
-                self.dataplot[i][1].setData(x, np.full_like(x, offset, dtype=float))
+                self.dataplot[i][0].setData(x, self.chselect(idx) + offset, fillLevel=offset)
             else:
                 y = self.chselect(idx)
                 self.dataplot[i][0].setData(x, y)
@@ -543,15 +566,16 @@ class GoodTimeWindow(QtW.QMainWindow):
         for i in range(len(self.dataplot)):
             idx = self.checkedChs[i]
             target_ax = self.ax2 if self.isDigital(idx) else self.ax1
-            for item in self.dataplot[i]: # curve (+ baseline/fill for digital channels)
+            for item in self.dataplot[i]: # curve + label
                 target_ax.removeItem(item)
             self.checkboxChs[idx].setChecked(False)
-            self.checkboxChs[idx].setStyleSheet('background-color:rgba('+  self.colortable_pyqt[i]  + ', 32); \
-                                              font-weight:normal; color:white;')
+            self.checkboxChs[idx].setStyleSheet('background-color:rgba('+  self.colortable_pyqt[idx]  + ', 32); \
+                                              font-weight:normal; color:white;') # was indexed by position, not channel
         self.dataplot = []
         self.checkedChs = []
         self.checkedDig = []
         self._updateRowStretch()
+        self._updateDigitalYRange()
         self.ax1.setXRange(self.x[0] - self.timeoffset, self.x[-1] - self.timeoffset)
 
     def reset_zoom(self):
@@ -622,8 +646,8 @@ class GoodTimeControl(QtCore.QObject):
         super().__init__()
         self.fileName = fileName
         self.lastmodtime = path.getmtime(self.fileName)
-        self.active = False
-        self.timer = QtCore.QTimer(self, interval=50)
+        self.active = True
+        self.timer = QtCore.QTimer(self, interval=100)
         self.timer.timeout.connect(self.acquire)
         self.startcount = 0
         
@@ -646,6 +670,7 @@ class GoodTimeControl(QtCore.QObject):
         if self.startcount == 0:
             self.dataRetriever()
         if abs(self.lastmodtimeNOW - self.lastmodtime) >= 0.2:
+            logging.debug("Retrieving data")
             self.dataRetriever()
             
     def dataRetriever(self):
@@ -719,12 +744,7 @@ class GoodTimeControlDummy(QtCore.QObject):
                         
 
 if __name__ == '__main__':
-
-    if sys.platform == "win32":
-        # Own taskbar button with our icon (instead of Python's)
-        import ctypes
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("GoodTime.Pyvis")
-    logging.basicConfig(level=logging.INFO)
+    logging.basicConfig(level=logging.DEBUG)
     app = QtCore.QCoreApplication.instance() # checks if QApplication already exists 
     if app is None: # create QApplication if it doesnt exist 
         app = QtW.QApplication(sys.argv)
@@ -733,7 +753,7 @@ if __name__ == '__main__':
     # goodtimefolder = "_sampleGTfiles"
     # commondefpath = "_sampleGTfiles/SAROC_Commondefs_2026_07_24.sqi"
     goodTimeSeq = GoodTimeWindow(goodtimefolder, commondef=commondefpath,
-                                 simulate=True)
+                                 simulate=False)
     goodTimeSeq.activateWindow()
     app.aboutToQuit.connect(app.deleteLater)
     qdarktheme.setup_theme()
