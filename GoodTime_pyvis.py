@@ -31,7 +31,7 @@ class GoodTimeWindow(QtW.QMainWindow):
         self.config_filename = "config.json"
         self._loadSettings(defaultsettings=True)
         # GoodTime exp parameters (SAROC):
-        self.Nchannels = 120
+        self.Nchannels = 130
 
         self.setWindowTitle('goodTime_sequence')
         self._main = QtW.QWidget()
@@ -145,7 +145,7 @@ class GoodTimeWindow(QtW.QMainWindow):
         ##############
         #### ESTHETICS
         
-        self.linewidth = 3
+        self.linewidth = 2
         
         # Color table
         isolumMap = pg.colormap.getFromColorcet('isolum') # perceptually uniform colormap
@@ -264,7 +264,7 @@ class GoodTimeWindow(QtW.QMainWindow):
         
         # Window icon
         app_icon = QtGui.QIcon()
-        app_icon.addFile('icons/GT_logo.png', QtCore.QSize(32,32))
+        app_icon.addFile('icons/GT_logo.ico', QtCore.QSize(32,32))
         self.setWindowIcon(app_icon)
 
         # Fixing an initialization problem (the dirty way)
@@ -719,14 +719,19 @@ class GoodTimeControlDummy(QtCore.QObject):
                         
 
 if __name__ == '__main__':
+
+    if sys.platform == "win32":
+        # Own taskbar button with our icon (instead of Python's)
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("GoodTime.Pyvis")
     logging.basicConfig(level=logging.INFO)
     app = QtCore.QCoreApplication.instance() # checks if QApplication already exists 
     if app is None: # create QApplication if it doesnt exist 
         app = QtW.QApplication(sys.argv)
-    # goodtimefolder = "//MOUFFETARD/goodTime_exchange"
-    # commondefpath = goodtimefolder + '/SAROC_Commondefs_2026_04_16.sqi'
-    goodtimefolder = "_sampleGTfiles"
-    commondefpath = "_sampleGTfiles/SAROC_Commondefs_2026_07_24.sqi"
+    goodtimefolder = "//MOUFFETARD/goodTime_exchange"
+    commondefpath = goodtimefolder + '/SAROC_Commondefs_2026_11_17.sqi'
+    # goodtimefolder = "_sampleGTfiles"
+    # commondefpath = "_sampleGTfiles/SAROC_Commondefs_2026_07_24.sqi"
     goodTimeSeq = GoodTimeWindow(goodtimefolder, commondef=commondefpath,
                                  simulate=True)
     goodTimeSeq.activateWindow()
